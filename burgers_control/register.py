@@ -46,6 +46,17 @@ from typing import Dict, Any
 from burgers_control.burgers_onthefly_env import make_burgers_env
 
 
+# Task IDs reserved for tasks that are not implemented yet.
+PLANNED_TASKS = {
+    "BurgersEnergy-v0": "reach and hold the target while accounting for control effort; "
+                        "the objective is still to be defined",
+}
+
+
+def _raise_planned(env_id: str):
+    raise NotImplementedError(f"{env_id} is a placeholder and not implemented yet: {PLANNED_TASKS[env_id]}")
+
+
 def register_burgers_environments():
     """
     Register Burgers environments with Gymnasium.
@@ -75,6 +86,9 @@ def register_burgers_environments():
             "mse_scaling_factor": 1e3,
         },
     )
+    
+    for env_id in PLANNED_TASKS:
+        register(id=env_id, entry_point=lambda env_id=env_id, **kwargs: _raise_planned(env_id))
     
     # Smoke tests only: with sim_time=0.1 many targets are reached without any control.
     register(
@@ -132,6 +146,8 @@ def get_environment_kwargs(env_id: str):
         >>> vec_env = make_burgers_vec_env(num_envs=8192, **kwargs)
         >>> print(f"Created environment with spatial_size={kwargs['spatial_size']}")
     """
+    if env_id in PLANNED_TASKS:
+        _raise_planned(env_id)
     if env_id not in gym.envs.registry:
         available_envs = list_registered_environments()
         raise ValueError(f"Environment {env_id} not registered. Available: {available_envs}")

@@ -23,6 +23,13 @@ def test_registered_tasks():
     assert list_registered_environments() == ["BurgersVec-debug", "BurgersVec-v0"]
 
 
+def test_energy_task_is_a_placeholder():
+    with pytest.raises(NotImplementedError):
+        gym.make("BurgersEnergy-v0")
+    with pytest.raises(NotImplementedError):
+        get_environment_kwargs("BurgersEnergy-v0")
+
+
 @pytest.mark.parametrize("args, substeps", [
     ((1.0, 1e-4, 10), 1000), ((0.1, 1e-4, 10), 100), ((0.09, 1e-4, 10), 90),
     ((5e-4, 1e-4, 10), 1), ((1.0, float(np.float32(1e-4)), 10), 1000),

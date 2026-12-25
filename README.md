@@ -106,6 +106,7 @@ burgers-eval \
 |---------------|--------------|-------------|----------|-----|
 | `BurgersVec-v0` | 128 | 10 | 1.0 | The benchmark task |
 | `BurgersVec-debug` | 64 | 5 | 0.1 | Smoke tests only |
+| `BurgersEnergy-v0` | | | | Placeholder for a task that accounts for control effort. Not implemented |
 
 Do not report results on `BurgersVec-debug`. With such a short simulation time many targets are reached without any control.
 
