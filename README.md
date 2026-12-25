@@ -15,9 +15,12 @@ where:
 - `ν` is the viscosity (default: 0.01)
 - `f(x,t)` represents control inputs/forcing terms
 
-**Task.** Drive the state to a given target as fast as possible and hold it there. The policy observes the current state and the target. Each action is a forcing field held for one control step and clipped to [-10, 10] at every grid point. The reward at every step is `exp(-1000 * MSE)`, so an episode of 10 steps scores close to the number of steps spent on target. Control effort is not rewarded or penalized.
+**Task.** Drive the state to a given target as fast as possible and hold it there. The policy observes the current state and the target. Each action is a forcing field held for one control step and clipped to [-10, 10] at every grid point. Policies are scored by the sum over 10 steps of `exp(-1000 * MSE)`, which is close to the number of steps spent on target. Control effort is reported but not rewarded or penalized.
 
-Targets are the final states of simulated trajectories driven by random forcing, so every target is reachable within the episode. About 97% of them can also be held exactly within the action bounds. Most of the rest can still be held within the MSE < 1e-3 tolerance used for evaluation.
+There are two versions of the task. They share the equation, the initial states and the action bounds, and differ in the targets and the training reward.
+
+- **`BurgersRandom-v0` (main).** Targets are random fields `g(x) = sum_{j=1..8} (z_j / j) sin(j pi x)` with `z_j ~ N(0, 1)`, kept only if holding them takes a forcing of at most 8 at every grid point. They vanish at the boundary, and each one is a steady state under an admissible constant action. Reaching them within the episode is not proven for every pair of initial state and target. The model-based feedback controller reached and held all 1024 sampled tasks. Drawing targets needs no simulation.
+- **`BurgersVec-v0` (earlier).** Targets are the final states of simulated trajectories driven by random forcing. Every target is reachable by construction. About 97% can also be held exactly within the action bounds, and most of the rest can be held within the MSE < 1e-3 tolerance used for evaluation.
 
 **Key Features:**
 - ✅ **Standard Gymnasium Interface**: Compatible with `gym.make()` and ecosystem tools
@@ -58,7 +61,7 @@ import gymnasium as gym
 import burgers_control  # Triggers environment registration
 
 # Create single environment (standard interface)
-env = gym.make("BurgersVec-v0")
+env = gym.make("BurgersRandom-v0")
 obs, info = env.reset()
 obs, reward, terminated, truncated, info = env.step(action)
 
@@ -73,7 +76,7 @@ print("Available environments:", list_registered_environments())
 from burgers_control import make_burgers_vec_env, get_environment_kwargs
 
 # Use the benchmark preset
-kwargs = get_environment_kwargs("BurgersVec-v0")
+kwargs = get_environment_kwargs("BurgersRandom-v0")
 vec_env = make_burgers_vec_env(num_envs=8192, **kwargs)
 
 # Or override parameters
@@ -88,7 +91,7 @@ obs, rewards, terminated, truncated, info = vec_env.step(actions)
 
 ```bash
 # Train a PPO agent (same as: python -m burgers_control.ppo)
-burgers-train --env_id BurgersVec-v0 --num_envs 8192 --total_timesteps 100000000
+burgers-train --env_id BurgersRandom-v0 --num_envs 8192 --total_timesteps 100000000
 
 # Evaluate a checkpoint next to the reference controllers
 burgers-eval-env --checkpoint_path checkpoints/run_name/agent_final.pt
@@ -104,7 +107,8 @@ burgers-eval \
 
 | Environment ID | Spatial Size | Time Points | Sim Time | Use |
 |---------------|--------------|-------------|----------|-----|
-| `BurgersVec-v0` | 128 | 10 | 1.0 | The benchmark task |
+| `BurgersRandom-v0` | 128 | 10 | 1.0 | Main task, random targets |
+| `BurgersVec-v0` | 128 | 10 | 1.0 | Earlier task, simulated targets |
 | `BurgersVec-debug` | 64 | 5 | 0.1 | Smoke tests only |
 | `BurgersEnergy-v0` | | | | Placeholder for a task that accounts for control effort. Not implemented |
 
@@ -114,7 +118,8 @@ Do not report results on `BurgersVec-debug`. With such a short simulation time m
 - `sim_time`: Physical simulation time. Shortening it changes the task, because less forcing is applied and targets stay closer to the initial state
 - `time_step`: Upper bound on the solver substep. The substep used divides each control step exactly
 - `spatial_size`: Higher values = more detailed spatial resolution but slower computation
-- `reward_type`: `"exp_scaled_mse"` (default), `"vanilla"`, or `"inverse_mse"`
+- `target_type`: `"random"` or `"simulated"` (default)
+- `reward_type`: Training reward. `"multiscale_exp"` (main task), `"exp_scaled_mse"` (default), `"vanilla"`, or `"inverse_mse"`
 
 ## Adding Custom Environment Specifications
 
@@ -192,7 +197,7 @@ register(
 
 ```bash
 burgers-train \
-    --env_id BurgersVec-v0 \
+    --env_id BurgersRandom-v0 \
     --num_envs 8192 \
     --total_timesteps 100000000 \
     --learning_rate 1e-5 \
@@ -221,7 +226,7 @@ burgers-pretrain \
 Then use pretrained policy to initialize PPO:
 ```bash
 burgers-train \
-    --env_id BurgersVec-v0 \
+    --env_id BurgersRandom-v0 \
     --pretrained_policy_path pretrained_models/policy_pretrain_best.pt \
     --policy_learning_rate_multiplier 0.1 \
     --total_timesteps 50000000
@@ -231,7 +236,7 @@ burgers-train \
 
 ```bash
 burgers-train \
-    --env_id BurgersVec-v0 \
+    --env_id BurgersRandom-v0 \
     --num_envs 8192 \
     --learning_rate 3e-5 \
     --ent_coef 1e-4 \
@@ -287,16 +292,25 @@ burgers-eval-env \
 
 All policies run on the same seeded tasks. The output reports how early the state first reaches the target (MSE below 1e-3), how well it stays there, the final error, the return, and the control effort. Without `--checkpoint_path` only the reference controllers run.
 
-Results on 512 tasks with `--seed 20261225`. The PPO agent is one training run of 100M steps.
+Results on `BurgersRandom-v0`, 1024 tasks, `--seed 1`:
 
-| Policy | Return | First step on target (median) | On target at the end | Final MSE (median) | Mean squared action |
-|---|---|---|---|---|---|
-| Analytic controller | 7.87 | 3 | 97.9% | 4.5e-11 | 5.2 |
-| PPO, mean action | 6.68 | 4 | 98.4% | 3.4e-5 | 2.1 |
-| PPO, sampled action | 3.76 | 4 | 87.7% | 6.1e-4 | 3.0 |
-| Zero action | 0.02 | 10 | 1.2% | 1.0e-1 | 0 |
+| Policy | Return | First step on target (median) | On target at the end | Mean squared action |
+|---|---|---|---|---|
+| Model-based feedback | 7.39 | 3 | 100% | 10.2 |
+| Zero action | 0.00 | never | 0% | 0 |
 
-The analytic controller (`baselines.py`) knows the equation. It applies the forcing that holds the target and adds proportional feedback. The training log reports returns of sampled actions, which are well below what the mean action achieves.
+Results on `BurgersVec-v0`, 512 tasks, `--seed 20261225`. The PPO agent is one training run of 100M steps.
+
+| Policy | Return | First step on target (median) | On target at the end | Mean squared action |
+|---|---|---|---|---|
+| Model-based feedback | 7.87 | 3 | 97.9% | 5.2 |
+| PPO, mean action | 6.68 | 4 | 98.4% | 2.1 |
+| PPO, sampled action | 3.76 | 4 | 87.7% | 3.0 |
+| Zero action | 0.02 | 10 | 1.2% | 0 |
+
+No PPO agent has been trained at full scale on `BurgersRandom-v0` yet.
+
+The model-based feedback controller (`baselines.py`) knows the equation. It applies the forcing that holds the target and adds proportional feedback. It shows that a task is solvable and is not time-optimal. The training log reports returns of sampled actions under the training reward, which are not comparable to the scores above.
 
 ## Data Generation (Optional)
 
@@ -342,7 +356,7 @@ python -m burgers_control.burgers \
 from burgers_control import make_burgers_vec_env, get_environment_kwargs
 
 # Start from the benchmark preset and modify it
-kwargs = get_environment_kwargs("BurgersVec-v0")
+kwargs = get_environment_kwargs("BurgersRandom-v0")
 kwargs.update({
     "spatial_size": 256,      # Higher resolution
     "num_time_points": 20,    # Longer episodes
@@ -368,7 +382,7 @@ agent.eval()
 
 # Create environment and test
 import gymnasium as gym
-env = gym.make("BurgersVec-v0")
+env = gym.make("BurgersRandom-v0")
 obs, _ = env.reset()
 
 # Get action (deterministic)
@@ -383,13 +397,13 @@ with torch.no_grad():
 import gymnasium as gym
 from stable_baselines3 import PPO
 
-env = gym.make("BurgersVec-v0")
+env = gym.make("BurgersRandom-v0")
 model = PPO("MlpPolicy", env, verbose=1)
 model.learn(total_timesteps=1000000)
 
 # Use with CleanRL patterns
 from burgers_control import get_environment_kwargs, make_burgers_vec_env
-vec_env = make_burgers_vec_env(num_envs=64, **get_environment_kwargs("BurgersVec-v0"))
+vec_env = make_burgers_vec_env(num_envs=64, **get_environment_kwargs("BurgersRandom-v0"))
 ```
 
 ## Package Structure
@@ -402,6 +416,7 @@ burgers_control/
 ├── burgers_onthefly_env.py     # Vectorized environment (core implementation)
 ├── register.py                 # Gymnasium environment registration + legacy compatibility
 ├── baselines.py                # Reference controllers
+├── targets.py                  # Random holdable targets
 ├── ppo.py                      # PPO training script
 ├── train.py                    # Console entry point for ppo.py
 ├── pretrain_policy.py          # Policy pretraining with supervised learning
@@ -462,7 +477,7 @@ python -m pytest tests
 python -c "import burgers_control; print('✓ Package installed')"
 
 # Test Gymnasium registration
-python -c "import gymnasium as gym; import burgers_control; env = gym.make('BurgersVec-v0'); print('✓ Gymnasium integration working')"
+python -c "import gymnasium as gym; import burgers_control; env = gym.make('BurgersRandom-v0'); print('✓ Gymnasium integration working')"
 
 # Test environment consistency
 burgers-eval \

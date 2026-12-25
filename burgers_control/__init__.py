@@ -9,7 +9,7 @@ Usage:
     import burgers_control  # Triggers Gymnasium registration
     
     # Single environment (standard Gymnasium interface)
-    env = gym.make("BurgersVec-v0")
+    env = gym.make("BurgersRandom-v0")
     
     # Vectorized environment (high-performance training)
     from burgers_control import make_burgers_vec_env

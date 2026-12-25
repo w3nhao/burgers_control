@@ -13,9 +13,7 @@ from burgers_control.burgers import (
     simulate_burgers_equation_accelerated as simulate_burgers_equation
 )
 from burgers_control.burgers.time_plan import time_plan
-
-# Bound on every action coordinate. The environment clips to it.
-ACTION_LIMIT = 10.0
+from burgers_control.targets import ACTION_LIMIT, sample_random_targets
 
 class BurgersOnTheFlyVecEnv(VectorEnv):
     """
@@ -33,7 +31,8 @@ class BurgersOnTheFlyVecEnv(VectorEnv):
                  time_step: float = 1e-4,
                  forcing_terms_scaling_factor: float = 1.0,
                  reward_type: str = "exp_scaled_mse",
-                 mse_scaling_factor: float = 10.0
+                 mse_scaling_factor: float = 10.0,
+                 target_type: str = "simulated"
                  ):
         """
         Initialize the vectorized on-the-fly Burgers Equation Environment
@@ -48,11 +47,16 @@ class BurgersOnTheFlyVecEnv(VectorEnv):
             forcing_terms_scaling_factor: Scaling factor for forcing terms
             reward_type: Type of reward function to use (vanilla, inverse_mse, exp_scaled_mse)
             mse_scaling_factor: Scaling factor for MSE reward
+            target_type: "random" draws holdable random fields, "simulated" runs a random
+                forcing from the initial state and takes the final state
         """
         self.spatial_size = spatial_size
         self.num_time_points = num_time_points
         self.reward_type = reward_type
+        if target_type not in ("random", "simulated"):
+            raise ValueError(f"Invalid target type: {target_type}")
         self.mse_scaling_factor = mse_scaling_factor
+        self.target_type = target_type
         
         # Define action and observation spaces
         single_action_space = spaces.Box(
@@ -175,6 +179,28 @@ class BurgersOnTheFlyVecEnv(VectorEnv):
         result = states_with_boundary[..., 1:-1]
         return result
 
+    def _sample_tasks(self, num_tasks):
+        """Draw initial states and targets, both [num_tasks, spatial_size] on self.device."""
+        random_targets = self.target_type == "random"
+        # Random targets need no forcing, so only a single unused one is generated for them.
+        initial_conditions, forcing_terms = make_initial_conditions_and_varying_forcing_terms(
+            num_tasks, 1 if random_targets else num_tasks, self.spatial_size, self.num_time_points,
+            scaling_factor=self.forcing_terms_scaling_factor, max_time=self.sim_time,
+            rng=self.rng
+        )
+        initial_conditions = initial_conditions.to(self.device)
+        if random_targets:
+            targets = sample_random_targets(self.rng, num_tasks, self.spatial_size, self.viscosity)
+            return initial_conditions, targets.to(self.device)
+        
+        # Simulate forward and take the final state as the target
+        trajectories = simulate_burgers_equation(
+            initial_conditions, forcing_terms.to(self.device), self.viscosity, self.sim_time,
+            time_step=self.time_step, num_time_points=self.num_time_points,
+            print_progress=False
+        )
+        return initial_conditions, trajectories[:, -1, :]
+
     def reset(self, 
               mask: Optional[np.ndarray] = None, 
               *, 
@@ -211,46 +237,18 @@ class BurgersOnTheFlyVecEnv(VectorEnv):
         num_to_reset = np.sum(mask)
         
         if num_to_reset > 0:
-            # Generate initial conditions and forcing terms, then simulate
-            initial_conditions, forcing_terms = make_initial_conditions_and_varying_forcing_terms(
-                num_to_reset, num_to_reset, self.spatial_size, self.num_time_points,
-                scaling_factor=self.forcing_terms_scaling_factor, max_time=self.sim_time,
-                rng=self.rng
-            )
-            
-            # Move to device
-            initial_conditions = initial_conditions.to(self.device)
-            forcing_terms = forcing_terms.to(self.device)
-            
-            # Simulate forward to get target states
-            trajectories = simulate_burgers_equation(
-                initial_conditions, forcing_terms, self.viscosity, self.sim_time,
-                time_step=self.time_step, num_time_points=self.num_time_points,
-                print_progress=False
-            )
-            
-            # Extract target states (final state of simulation)
-            target_states = trajectories[:, -1, :]
+            initial_conditions, target_states = self._sample_tasks(int(num_to_reset))
             
             # Update states for environments being reset
-            reset_idx = 0
-            for i in range(self.num_envs):
-                if mask[i]:
-                    self.current_state[i] = initial_conditions[reset_idx]
-                    self.initial_state[i] = initial_conditions[reset_idx]
-                    self.target_state[i] = target_states[reset_idx]
-                    
-                    # Reset actions history
-                    self.actions_history[i] = []
-                    
-                    # Reset time counter
-                    self.current_time[i] = 0
-                    
-                    # Reset episode tracking
-                    self.cumulative_rewards[i] = 0.0
-                    self.episode_lengths[i] = 0
-                    
-                    reset_idx += 1
+            index = torch.as_tensor(np.flatnonzero(mask), device=self.device)
+            self.current_state[index] = initial_conditions
+            self.initial_state[index] = initial_conditions
+            self.target_state[index] = target_states
+            self.current_time[mask] = 0
+            self.cumulative_rewards[mask] = 0.0
+            self.episode_lengths[mask] = 0
+            for i in np.flatnonzero(mask):
+                self.actions_history[i] = []
         
         # Convert to numpy for gym interface - must move to CPU first
         current_states = self.current_state.cpu().numpy().copy()
@@ -324,6 +322,12 @@ class BurgersOnTheFlyVecEnv(VectorEnv):
             # - MSE → ∞ → reward → 0
             mse_per_env = ((self.current_state - self.target_state)**2).mean(dim=1)  # Shape: [num_envs]
             rewards = torch.exp(-mse_per_env * self.mse_scaling_factor).cpu().numpy()  # Shape: [num_envs]
+        elif self.reward_type == "multiscale_exp":
+            # Mean of exp(-MSE * scale) over three scales, in (0, 1]. The coarse scales give a
+            # signal far from the target, the finest one rewards precision near it.
+            mse_per_env = ((self.current_state - self.target_state)**2).mean(dim=1)
+            scales = self.mse_scaling_factor * torch.tensor([0.01, 0.1, 1.0], device=self.device)
+            rewards = torch.exp(-mse_per_env[:, None] * scales).mean(dim=1).cpu().numpy()
         else:
             raise ValueError(f"Invalid reward type: {self.reward_type}")
         
@@ -355,6 +359,8 @@ class BurgersOnTheFlyVecEnv(VectorEnv):
         # Add final info for terminated environments and auto-reset
         if np.any(terminations):
             final_info = []
+            initial_states = self.initial_state.cpu().numpy()
+            initial_mse = ((initial_states - target_states)**2).mean(axis=1)
             for i in range(self.num_envs):
                 if terminations[i]:
                     # Record final episode statistics
@@ -364,12 +370,12 @@ class BurgersOnTheFlyVecEnv(VectorEnv):
                             "l": self.episode_lengths[i],     # Episode length in numpy int32
                             "final_error": errors[i],         # Final MSE error in numpy float32
                             "final_mse": errors[i],           # Same as final_error (compatibility) in numpy float32
-                            "initial_state": self.initial_state[i].cpu().numpy().copy(),
-                            "final_state": self.current_state[i].cpu().numpy().copy(),
-                            "target_state": self.target_state[i].cpu().numpy().copy(),
-                            "initial_vs_target_mse": ((self.initial_state[i] - self.target_state[i])**2).mean().cpu().numpy(),
+                            "initial_state": initial_states[i].copy(),
+                            "final_state": current_states[i].copy(),
+                            "target_state": target_states[i].copy(),
+                            "initial_vs_target_mse": initial_mse[i],
                             "final_vs_target_mse": errors[i], # Same as final_error (compatibility) in numpy float32
-                            "improvement": ((self.initial_state[i] - self.target_state[i])**2).mean().cpu().numpy() - errors[i]
+                            "improvement": initial_mse[i] - errors[i]
                         }
                     }
                     final_info.append(episode_info)
@@ -498,7 +504,8 @@ class BurgersEnv(Env):
                  time_step: float = 1e-4,
                  forcing_terms_scaling_factor: float = 1.0,
                  reward_type: str = "exp_scaled_mse",
-                 mse_scaling_factor: float = 10.0):
+                 mse_scaling_factor: float = 10.0,
+                 target_type: str = "simulated"):
         """
         Initialize the single Burgers environment.
         
@@ -511,6 +518,8 @@ class BurgersEnv(Env):
             forcing_terms_scaling_factor: Scaling factor for forcing terms
             reward_type: Type of reward function to use
             mse_scaling_factor: Scaling factor for MSE reward
+            target_type: "random" draws holdable random fields, "simulated" runs a random
+                forcing from the initial state and takes the final state
         """
         # Create a VectorEnv with num_envs=1
         self.vec_env = BurgersOnTheFlyVecEnv(
@@ -522,7 +531,8 @@ class BurgersEnv(Env):
             time_step=time_step,
             forcing_terms_scaling_factor=forcing_terms_scaling_factor,
             reward_type=reward_type,
-            mse_scaling_factor=mse_scaling_factor
+            mse_scaling_factor=mse_scaling_factor,
+            target_type=target_type
         )
         
         # Expose the spaces from the vector environment
@@ -538,6 +548,7 @@ class BurgersEnv(Env):
         self.forcing_terms_scaling_factor = forcing_terms_scaling_factor
         self.reward_type = reward_type
         self.mse_scaling_factor = mse_scaling_factor
+        self.target_type = target_type
     
     def reset(self, *, seed: Optional[int] = None, options: Optional[Dict[str, Any]] = None) -> Tuple[np.ndarray, Dict[str, Any]]:
         """Reset the environment and return initial observation."""

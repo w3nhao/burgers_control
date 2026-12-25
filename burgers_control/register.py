@@ -10,14 +10,14 @@ Usage:
     import burgers_control  # This triggers registration
     
     # Single environment (backed by VectorEnv with num_envs=1)
-    env = gym.make("BurgersVec-v0")
+    env = gym.make("BurgersRandom-v0")
     
     # Vectorized environment (using original VectorEnv)
     from burgers_control import make_burgers_vec_env
     vec_env = make_burgers_vec_env(num_envs=8, spatial_size=128, ...)
     
     # Get preset configurations
-    kwargs = get_environment_kwargs("BurgersVec-v0")
+    kwargs = get_environment_kwargs("BurgersRandom-v0")
     vec_env = make_burgers_vec_env(num_envs=8192, **kwargs)
 
 Adding New Environment Specifications:
@@ -70,8 +70,29 @@ def register_burgers_environments():
     3. All kwargs will be passed to make_burgers_env()
     """
     
-    # The benchmark task: drive the state to the target as fast as possible and hold it there.
+    # Both tasks: drive the state to the target as fast as possible and hold it there.
     # Episodes end after num_time_points steps inside the env, so no TimeLimit is needed.
+    #
+    # Main task: random targets, drawn without simulation. Random policies start far from these
+    # targets, where exp(-1000 * MSE) alone is numerically zero, so training uses the multiscale
+    # reward. Evaluation scores both tasks with exp(-1000 * MSE), see eval_on_env.py.
+    register(
+        id="BurgersRandom-v0",
+        entry_point=make_burgers_env,
+        kwargs={
+            "spatial_size": 128,
+            "num_time_points": 10,
+            "viscosity": 0.01,
+            "sim_time": 1.0,
+            "time_step": 1e-4,
+            "forcing_terms_scaling_factor": 1.0,
+            "reward_type": "multiscale_exp",
+            "mse_scaling_factor": 1e3,
+            "target_type": "random",
+        },
+    )
+    
+    # Earlier task: the target is the final state of a simulated trajectory
     register(
         id="BurgersVec-v0",
         entry_point=make_burgers_env,
@@ -84,6 +105,7 @@ def register_burgers_environments():
             "forcing_terms_scaling_factor": 1.0,
             "reward_type": "exp_scaled_mse",
             "mse_scaling_factor": 1e3,
+            "target_type": "simulated",
         },
     )
     
@@ -117,10 +139,10 @@ def list_registered_environments():
         >>> from burgers_control import list_registered_environments
         >>> envs = list_registered_environments()
         >>> print(envs)
-        ['BurgersVec-debug', 'BurgersVec-v0']
+        ['BurgersRandom-v0', 'BurgersVec-debug', 'BurgersVec-v0']
     """
     all_envs = gym.envs.registry.keys()
-    burgers_envs = [env_id for env_id in all_envs if env_id.startswith("BurgersVec")]
+    burgers_envs = [env_id for env_id in all_envs if env_id.startswith("Burgers") and env_id not in PLANNED_TASKS]
     return sorted(burgers_envs)
 
 
@@ -142,7 +164,7 @@ def get_environment_kwargs(env_id: str):
         
     Example:
         >>> from burgers_control import get_environment_kwargs, make_burgers_vec_env
-        >>> kwargs = get_environment_kwargs("BurgersVec-v0")
+        >>> kwargs = get_environment_kwargs("BurgersRandom-v0")
         >>> vec_env = make_burgers_vec_env(num_envs=8192, **kwargs)
         >>> print(f"Created environment with spatial_size={kwargs['spatial_size']}")
     """
@@ -220,7 +242,7 @@ def create_env(*args, **kwargs):
     This function is maintained for backward compatibility only.
     New code should use:
         from burgers_control import make_burgers_vec_env
-        vec_env = make_burgers_vec_env(num_envs=8, **get_environment_kwargs("BurgersVec-v0"))
+        vec_env = make_burgers_vec_env(num_envs=8, **get_environment_kwargs("BurgersRandom-v0"))
     """
     warnings.warn(
         "create_env() is deprecated. Use 'from burgers_control import make_burgers_vec_env' "

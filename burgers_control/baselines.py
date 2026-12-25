@@ -1,21 +1,16 @@
 """Reference controllers for the reach-and-hold task."""
 import torch
-import torch.nn.functional as F
 
-from burgers_control.burgers_onthefly_env import ACTION_LIMIT
-
-
-def holding_force(target: torch.Tensor, viscosity: float) -> torch.Tensor:
-    """Forcing that keeps ``target`` stationary under the env's spatial discretization."""
-    h = 1.0 / (target.shape[-1] + 1)
-    g = F.pad(target, (1, 1))
-    transport = (g[..., 2:] ** 2 - g[..., :-2] ** 2) / (4 * h)
-    diffusion = viscosity * (g[..., 2:] - 2 * g[..., 1:-1] + g[..., :-2]) / h ** 2
-    return transport - diffusion
+from burgers_control.targets import ACTION_LIMIT, holding_force
 
 
-def make_analytic_policy(env_kwargs):
-    """Holding force plus proportional feedback that closes the gap in one control step."""
+def make_feedback_policy(env_kwargs):
+    """
+    Model-based feedback: the holding force of the target plus a proportional correction.
+
+    It knows the equation but is not time-optimal. Its success shows that a task is solvable.
+    Its failure shows nothing.
+    """
     gain = env_kwargs["num_time_points"] / env_kwargs["sim_time"]
 
     def policy(obs):

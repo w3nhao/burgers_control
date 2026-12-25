@@ -46,7 +46,7 @@ class Args:
     """cuda device to use"""
 
     # Environment specific arguments
-    env_id: str = "BurgersVec-v0"
+    env_id: str = "BurgersRandom-v0"
     """the id of the environment"""
     
     # Model specific arguments
