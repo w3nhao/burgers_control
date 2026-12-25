@@ -292,11 +292,13 @@ burgers-eval-env \
 
 All policies run on the same seeded tasks. The output reports how early the state first reaches the target (MSE below 1e-3), how well it stays there, the final error, the return, and the control effort. Without `--checkpoint_path` only the reference controllers run.
 
-Results on `BurgersRandom-v0`, 1024 tasks, `--seed 1`:
+Results on `BurgersRandom-v0`, 1024 tasks, `--seed 20261225`. The PPO agent is one training run of 100M steps (seed 1, 8192 environments, default settings).
 
 | Policy | Return | First step on target (median) | On target at the end | Mean squared action |
 |---|---|---|---|---|
-| Model-based feedback | 7.39 | 3 | 100% | 10.2 |
+| Model-based feedback | 7.34 | 3 | 100% | 10.0 |
+| PPO, mean action | 1.49 | 3 | 17.7% | 7.4 |
+| PPO, sampled action | 0.27 | 7 | 0% | 10.5 |
 | Zero action | 0.00 | never | 0% | 0 |
 
 Results on `BurgersVec-v0`, 512 tasks, `--seed 20261225`. The PPO agent is one training run of 100M steps.
@@ -308,7 +310,7 @@ Results on `BurgersVec-v0`, 512 tasks, `--seed 20261225`. The PPO agent is one t
 | PPO, sampled action | 3.76 | 4 | 87.7% | 3.0 |
 | Zero action | 0.02 | 10 | 1.2% | 0 |
 
-No PPO agent has been trained at full scale on `BurgersRandom-v0` yet.
+On `BurgersRandom-v0` the first-step column covers only the tasks that reach the target: 24% for the PPO mean action and 1% for the sampled action. PPO brings the median final MSE from 0.29 (zero action) to 0.0023, which is still above the 0.001 threshold. This task is not solved by PPO with the default settings.
 
 The model-based feedback controller (`baselines.py`) knows the equation. It applies the forcing that holds the target and adds proportional feedback. It shows that a task is solvable and is not time-optimal. The training log reports returns of sampled actions under the training reward, which are not comparable to the scores above.
 
