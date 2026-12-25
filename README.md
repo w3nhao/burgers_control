@@ -17,7 +17,7 @@ where:
 
 **Task.** Drive the state to a given target as fast as possible and hold it there. The policy observes the current state and the target. Each action is a forcing field held for one control step and clipped to [-10, 10] at every grid point. The reward at every step is `exp(-1000 * MSE)`, so an episode of 10 steps scores close to the number of steps spent on target. Control effort is not rewarded or penalized.
 
-Targets are the final states of simulated trajectories driven by random forcing, so every target is reachable within the episode. About 97% of them can also be held within the action bounds. For the rest, no policy can stay exactly on target.
+Targets are the final states of simulated trajectories driven by random forcing, so every target is reachable within the episode. About 97% of them can also be held exactly within the action bounds. Most of the rest can still be held within the MSE < 1e-3 tolerance used for evaluation.
 
 **Key Features:**
 - ✅ **Standard Gymnasium Interface**: Compatible with `gym.make()` and ecosystem tools

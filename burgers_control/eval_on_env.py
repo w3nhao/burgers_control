@@ -36,7 +36,8 @@ def evaluate(policy, env_kwargs, num_episodes=512, seed=0, device="cpu", thresho
         final_mse_mean, final_mse_median, final_mse_p90
         action_sq: mean squared applied action (reported only, not rewarded)
         action_clip_frac: fraction of action coordinates the env had to clip
-        holdable: fraction of targets whose holding force is within the action bounds
+        exactly_holdable: fraction of targets that can be kept exactly stationary within the
+            action bounds; staying within ``threshold`` of a target can be possible without it
     """
     env = make_burgers_vec_env(num_envs=num_episodes, **env_kwargs)
     env.set_device(torch.device(device))
@@ -72,7 +73,7 @@ def evaluate(policy, env_kwargs, num_episodes=512, seed=0, device="cpu", thresho
         "final_mse_p90": float(np.quantile(final, 0.9)),
         "action_sq": float(np.mean(energy)),
         "action_clip_frac": float(np.mean(clipped)),
-        "holdable": float((force.abs().amax(dim=1) <= ACTION_LIMIT).float().mean()),
+        "exactly_holdable": float((force.abs().amax(dim=1) <= ACTION_LIMIT).float().mean()),
     }
 
 
