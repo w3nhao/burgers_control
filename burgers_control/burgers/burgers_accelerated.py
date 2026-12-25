@@ -15,6 +15,8 @@ import time
 from typing import Tuple, Optional, Union, List
 import warnings
 
+from .time_plan import time_plan
+
 # Check if torch.compile should be disabled (for testing/debugging)
 DISABLE_TORCH_COMPILE = os.environ.get('DISABLE_TORCH_COMPILE', 'false').lower() == 'true'
 
@@ -110,7 +112,8 @@ def make_initial_conditions_and_varying_forcing_terms(
     scaling_factor: float = 1.0, 
     max_time: float = 1.0,
     seed: Optional[int] = None,
-    device: Union[str, torch.device] = "cpu"
+    device: Union[str, torch.device] = "cpu",
+    rng: Optional[np.random.RandomState] = None
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """
     Accelerated version of initial conditions and forcing terms generation.
@@ -127,6 +130,7 @@ def make_initial_conditions_and_varying_forcing_terms(
         max_time: Maximum simulation time
         seed: Random seed for reproducibility
         device: Device for computation
+        rng: Random stream to draw from (default: the global NumPy stream)
         
     Returns:
         tuple: (initial_conditions, forcing_terms)
@@ -139,6 +143,8 @@ def make_initial_conditions_and_varying_forcing_terms(
     # Set random seeds for reproducibility - MUST match original exactly
     if seed is not None:
         np.random.seed(seed)
+    if rng is None:
+        rng = np.random
     
     # Define spatial and temporal domains
     domain_min, domain_max = 0.0, 1.0
@@ -152,15 +158,15 @@ def make_initial_conditions_and_varying_forcing_terms(
     # ===== Generate Initial Conditions =====
     # Use NumPy exactly like the original, then convert to tensors
     # First Gaussian bump (positive)
-    loc1 = np.random.uniform(0.2, 0.4, (num_initial_conditions, 1))
-    amp1 = np.random.uniform(0, 2, (num_initial_conditions, 1))
-    sig1 = np.random.uniform(0.05, 0.15, (num_initial_conditions, 1))
+    loc1 = rng.uniform(0.2, 0.4, (num_initial_conditions, 1))
+    amp1 = rng.uniform(0, 2, (num_initial_conditions, 1))
+    sig1 = rng.uniform(0.05, 0.15, (num_initial_conditions, 1))
     gauss1 = amp1 * np.exp(-0.5 * (np.array(x.view(1, -1).repeat(num_initial_conditions, 1)) - loc1)**2 / sig1**2)
 
     # Second Gaussian bump (negative)
-    loc2 = np.random.uniform(0.6, 0.8, (num_initial_conditions, 1))
-    amp2 = np.random.uniform(-2, 0, (num_initial_conditions, 1))
-    sig2 = np.random.uniform(0.05, 0.15, (num_initial_conditions, 1))
+    loc2 = rng.uniform(0.6, 0.8, (num_initial_conditions, 1))
+    amp2 = rng.uniform(-2, 0, (num_initial_conditions, 1))
+    sig2 = rng.uniform(0.05, 0.15, (num_initial_conditions, 1))
     gauss2 = amp2 * np.exp(-0.5 * (np.array(x.view(1, -1).repeat(num_initial_conditions, 1)) - loc2)**2 / sig2**2)
 
     # Combine the two Gaussian bumps
@@ -186,20 +192,20 @@ def make_initial_conditions_and_varying_forcing_terms(
     # Function to generate random forcing terms - maintains exact compatibility with original
     def generate_random_forcing(random_amplitude):
         if random_amplitude:
-            amp = np.random.randint(2, size=(num_forcing_terms, 1, 1)) * np.random.uniform(-1.5, 1.5, (num_forcing_terms, 1, 1))
+            amp = rng.randint(2, size=(num_forcing_terms, 1, 1)) * rng.uniform(-1.5, 1.5, (num_forcing_terms, 1, 1))
         else:
-            amp = np.random.uniform(-1.5, 1.5, (num_forcing_terms, 1, 1))
+            amp = rng.uniform(-1.5, 1.5, (num_forcing_terms, 1, 1))
         amp = torch.tensor(amp).repeat(1, num_time_points, spatial_size)
 
         # Spatial component
-        loc_space = np.random.uniform(0, 1, (num_forcing_terms, 1, 1))
-        sig_space = np.random.uniform(0.1, 0.4, (num_forcing_terms, 1, 1)) * 0.5
+        loc_space = rng.uniform(0, 1, (num_forcing_terms, 1, 1))
+        sig_space = rng.uniform(0.1, 0.4, (num_forcing_terms, 1, 1)) * 0.5
         exp_space = np.exp(-0.5 * (np.array(x.view(1, 1, -1).repeat(num_forcing_terms, num_time_points, 1)) - loc_space)**2 / sig_space**2)
         exp_space = exp_space * spatial_mask
 
         # Temporal component
-        loc_time = np.random.uniform(0, 1, (num_forcing_terms, 1, 1))
-        sig_time = np.random.uniform(0.1, 0.4, (num_forcing_terms, 1, 1)) * 0.5
+        loc_time = rng.uniform(0, 1, (num_forcing_terms, 1, 1))
+        sig_time = rng.uniform(0.1, 0.4, (num_forcing_terms, 1, 1)) * 0.5
         exp_time = amplitude_compensation * np.exp(-0.5 * (np.array(time_points.view(1, -1, 1).repeat(num_forcing_terms, 1, spatial_size)) - loc_time)**2 / sig_time**2)
         
         return amp * exp_space * exp_time
@@ -213,9 +219,8 @@ def make_initial_conditions_and_varying_forcing_terms(
     
     forcing_terms = forcing_terms.to(torch.float32)
 
-    # Apply scaling factor if needed
-    if scaling_factor != 1.0:
-        forcing_terms = (forcing_terms * scaling_factor).clamp(-10.0, 10.0)
+    # Keep the generating forcing inside the action bounds, so every target is reachable
+    forcing_terms = (forcing_terms * scaling_factor).clamp(-10.0, 10.0)
     
     # Convert to device and return
     initial_conditions_tensor = torch.tensor(initial_conditions, dtype=torch.float32).to(device)
@@ -344,15 +349,8 @@ def simulate_burgers_equation(
     domain_min, domain_max = 0.0, 1.0
     spatial_step = (domain_max - domain_min) / (spatial_size + 1)
     
-    # Calculate time stepping parameters (matching original logic exactly)
-    total_steps_raw = math.ceil(sim_time / time_step)
-    record_interval = total_steps_raw // num_time_points
+    record_interval, time_step = time_plan(sim_time, time_step, num_time_points)
     total_steps = record_interval * num_time_points
-    
-    # Log adjustment if needed (matching original)
-    if total_steps != total_steps_raw:
-        actual_sim_time = total_steps * time_step
-        # Note: We skip logging here to avoid dependency on logger, but maintain the logic
     
     # Setup matrices for computation
     transport_matrix, diffusion_matrix = create_differential_matrices_tensors(

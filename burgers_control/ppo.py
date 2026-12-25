@@ -23,7 +23,6 @@ import wandb
 
 # Import utility function to load environment variables
 from burgers_control.utils.utils import load_environment_variables
-load_environment_variables()
 
 from tensordict import from_module
 from tensordict.nn import CudaGraphModule
@@ -31,6 +30,7 @@ from torch.distributions.normal import Normal
 from burgers_control.layers import MLP, get_activation_fn
 from burgers_control.pretrain_policy import PolicyNetwork
 from burgers_control.utils.save_load import save_load
+from burgers_control.burgers_onthefly_env import ACTION_LIMIT
 
 import datetime
 
@@ -244,6 +244,8 @@ def rollout(obs, done, avg_returns=[]):
         next_obs, reward, next_done, infos = step_func(action)
         if "final_info" in infos:
             for info in infos["final_info"]:
+                if info is None:
+                    continue
                 r = float(info["episode"]["r"].reshape(()))
                 # max_ep_ret = max(max_ep_ret, r)
                 avg_returns.append(r)
@@ -342,6 +344,7 @@ def load_saved_agent(checkpoint_path: str, device: Optional[torch.device] = None
 
 if __name__ == "__main__":
     args = tyro.cli(Args)
+    load_environment_variables()
 
     batch_size = int(args.num_envs * args.num_steps)
     args.minibatch_size = batch_size // args.num_minibatches
@@ -456,6 +459,8 @@ if __name__ == "__main__":
     )
     agent_inference_p = from_module(agent).data
     agent_inference_p.to_module(agent_inference)
+    # Recent TensorDict versions keep requires_grad here; the shared weights must not track it.
+    agent_inference.requires_grad_(False)
 
     ####### Optimizer #######
     # Create separate parameter groups for policy and critic with different learning rates
@@ -517,7 +522,8 @@ if __name__ == "__main__":
             print("Warning: CUDA graphs requested but CUDA is not available. Skipping CUDA graph optimization.")
             args.cudagraphs = False
 
-    avg_returns = deque(maxlen=20)
+    # Episodes finish in lockstep, so this holds the returns of the whole latest batch
+    avg_returns = deque(maxlen=args.num_envs)
     global_step = 0
     container_local = None
     next_obs, _ = env.reset(seed=args.seed)
@@ -586,6 +592,13 @@ if __name__ == "__main__":
                     "returns": container["returns"].mean(),
                     "vals": container["vals"].mean(),
                     "gn": out["gn"].mean(),
+                    "approx_kl": out["approx_kl"].mean(),
+                    "clipfrac": out["clipfrac"].mean(),
+                    "v_loss": out["v_loss"].mean(),
+                    "pg_loss": out["pg_loss"].mean(),
+                    "entropy": out["entropy_loss"].mean(),
+                    "action_std": agent.actor_logstd.exp().mean(),
+                    "action_clip_frac": (container["actions"].abs() > ACTION_LIMIT).float().mean(),
                 }
 
             # Get learning rates for each group
@@ -623,8 +636,9 @@ if __name__ == "__main__":
                     metadata={
                         "iteration": iteration,
                         "global_step": global_step,
-                        "episode_return_mean": episode_return_mean if len(avg_returns) > 0 else 0.0,
-                        "args": vars(args)
+                        "episode_return_mean": float(np.mean(avg_returns)) if len(avg_returns) > 0 else 0.0,
+                        "args": vars(args),
+                        "env_kwargs": env_kwargs
                     }
                 )
                 print(f"Saved agent checkpoint at iteration {iteration}: {checkpoint_path}")
@@ -642,8 +656,9 @@ if __name__ == "__main__":
                 metadata={
                     "iteration": args.num_iterations,
                     "global_step": global_step,
-                    "episode_return_mean": episode_return_mean if len(avg_returns) > 0 else 0.0,
+                    "episode_return_mean": float(np.mean(avg_returns)) if len(avg_returns) > 0 else 0.0,
                     "args": vars(args),
+                    "env_kwargs": env_kwargs,
                     "final_checkpoint": True
                 }
             )

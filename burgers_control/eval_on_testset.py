@@ -16,7 +16,6 @@ import os
 import argparse
 import torch
 import numpy as np
-import math
 
 # Load environment variables from .env file
 try:
@@ -33,13 +32,28 @@ from burgers_control.burgers import (
     get_squence_data,
     get_test_data_with_metadata,
     get_training_data_with_metadata,
-    burgers_solver
+    simulate_burgers_equation
 )
+from burgers_control.burgers.time_plan import time_plan
+from burgers_control.burgers_onthefly_env import ACTION_LIMIT
+from burgers_control.register import get_checkpoint_env_kwargs
 from burgers_control.utils.utils import setup_logging, get_logger_functions
 
 
 setup_logging(logger_name="eval_on_testset")
 log_info, log_warning, log_error = get_logger_functions("eval_on_testset")
+
+def to_python_numbers(metadata):
+    """Convert tensor scalars read from a dataset to Python numbers."""
+    return {k: v.item() if hasattr(v, "item") else v for k, v in metadata.items()}
+
+def check_num_trajectories(requested, available):
+    """Limit the number of evaluated trajectories to what the dataset holds."""
+    if requested < 1:
+        raise ValueError("num_trajectories must be at least 1")
+    if requested > available:
+        log_warning(f"Requested {requested} trajectories, dataset has {available}; using {available}")
+    return min(requested, available)
 
 def setup_simulation_matrices(spatial_size, viscosity, device):
     """
@@ -101,16 +115,9 @@ def test_agent_on_dataset(agent, agent_metadata, device, test_file_path, num_tra
         raise ValueError(f"Invalid mode '{mode}'. Must be 'final_state' or 'next_state'")
     
     # Extract environment parameters from agent metadata
-    nested_metadata = agent_metadata.get('metadata', {})
-    training_args = nested_metadata.get('args', {})
-    
-    agent_params = {
-        'num_time_points': training_args.get('num_time_points', 10),
-        'viscosity': training_args.get('viscosity', 0.01),
-        'sim_time': training_args.get('sim_time', 1.0),
-        'time_step': training_args.get('time_step', 1e-4),
-        'spatial_size': training_args.get('spatial_size', 128)
-    }
+    env_kwargs = get_checkpoint_env_kwargs(agent_metadata)
+    agent_params = {k: env_kwargs[k] for k in
+                    ('num_time_points', 'viscosity', 'sim_time', 'time_step', 'spatial_size')}
     
     log_info("="*50)
     log_info("AGENT ENVIRONMENT PARAMETERS")
@@ -120,6 +127,8 @@ def test_agent_on_dataset(agent, agent_metadata, device, test_file_path, num_tra
     
     # Load test data and extract its metadata
     test_data, test_metadata = get_test_data_with_metadata(test_file_path)
+    test_metadata = to_python_numbers(test_metadata)
+    num_trajectories = check_num_trajectories(num_trajectories, len(test_data['observations']))
     
     log_info("="*50)  
     log_info("TEST DATASET PARAMETERS")
@@ -141,8 +150,8 @@ def test_agent_on_dataset(agent, agent_metadata, device, test_file_path, num_tra
         
         if agent_val is not None and test_val is not None:
             if isinstance(agent_val, float) and isinstance(test_val, float):
-                # Use relative tolerance for floating point comparison
-                if abs(agent_val - test_val) > max(1e-9 * max(abs(agent_val), abs(test_val)), 1e-12):
+                # Dataset parameters may have been read back as float32
+                if abs(agent_val - test_val) > 1e-6 * max(abs(agent_val), abs(test_val)):
                     log_error(f"❌ MISMATCH: {param} - Agent: {agent_val}, Test dataset: {test_val}")
                     mismatch_found = True
                 else:
@@ -207,8 +216,7 @@ def test_agent_on_dataset(agent, agent_metadata, device, test_file_path, num_tra
         setup_simulation_matrices(spatial_size, viscosity, device)
     
     # Calculate simulation parameters
-    total_steps = math.ceil(sim_time / time_step)
-    record_interval = math.floor(total_steps / num_time_points)
+    record_interval, time_step = time_plan(sim_time, time_step, num_time_points)
     
     # Convert to tensors and move to device
     initial_states = torch.tensor(initial_states, device=device, dtype=torch.float32)
@@ -260,6 +268,7 @@ def test_agent_on_dataset(agent, agent_metadata, device, test_file_path, num_tra
             # Get action from agent
             with torch.no_grad():
                 action = agent.actor_mean(obs)  # Use mean action for evaluation
+                action = action.clamp(-ACTION_LIMIT, ACTION_LIMIT)  # Same bounds as the env
             
             # Pad action for simulation
             action_padded = torch.nn.functional.pad(action, (1, 1))
@@ -316,6 +325,8 @@ def test_environment_with_training_data(train_file_path, device, num_trajectorie
     """
     # Load training data with metadata
     train_data, train_metadata = get_training_data_with_metadata(train_file_path)
+    train_metadata = to_python_numbers(train_metadata)
+    num_trajectories = check_num_trajectories(num_trajectories, len(train_data['observations']))
     
     # Extract environment parameters from dataset metadata
     num_time_points = train_metadata.get('num_time_points', 10)
@@ -367,10 +378,8 @@ def test_environment_with_training_data(train_file_path, device, num_trajectorie
         setup_simulation_matrices(spatial_size, viscosity, device)
     
     # Calculate simulation parameters
-    total_steps = math.ceil(sim_time / time_step)
-    record_interval = math.floor(total_steps / num_time_points)
+    record_interval, time_step = time_plan(sim_time, time_step, num_time_points)
     
-    log_info(f"  - Total simulation steps: {total_steps}")
     log_info(f"  - Record interval: {record_interval}")
     log_info(f"  - Actual steps per time point: {record_interval}")
     log_info(f"  - Spatial step: {spatial_step:.6f}")
@@ -383,6 +392,7 @@ def test_environment_with_training_data(train_file_path, device, num_trajectorie
     all_final_states = []
     all_mse_values = []
     all_original_mse_values = []
+    method_differences = []
     
     log_info("="*50)
     log_info("RUNNING ENVIRONMENT CHECK")
@@ -403,7 +413,10 @@ def test_environment_with_training_data(train_file_path, device, num_trajectorie
         # COMPARISON 1: Use original burgers_solver
         log_info("=== Testing original burgers_solver ===")
         traj_actions_expanded = traj_actions.unsqueeze(0)  # Add batch dimension: (1, T, spatial_size)
-        original_trajectory = burgers_solver(current_state, traj_actions_expanded, num_time_points=num_time_points)
+        original_trajectory = simulate_burgers_equation(
+            current_state, traj_actions_expanded, viscosity, sim_time,
+            time_step=time_step, num_time_points=num_time_points, print_progress=False
+        )
         original_final_state = original_trajectory[:, -1, :]  # Shape: (1, spatial_size)
         original_mse = ((original_final_state - target_state) ** 2).mean().item()
         
@@ -461,6 +474,7 @@ def test_environment_with_training_data(train_file_path, device, num_trajectorie
         all_final_states.append(final_state)
         all_mse_values.append(mse)
         all_original_mse_values.append(original_mse)
+        method_differences.append(method_diff)
         
         # Break after first trajectory for detailed debugging
         break
@@ -474,7 +488,10 @@ def test_environment_with_training_data(train_file_path, device, num_trajectorie
         
         # Test with original burgers_solver
         traj_actions_expanded = traj_actions.unsqueeze(0)  # Add batch dimension
-        original_trajectory = burgers_solver(current_state, traj_actions_expanded, num_time_points=num_time_points)
+        original_trajectory = simulate_burgers_equation(
+            current_state, traj_actions_expanded, viscosity, sim_time,
+            time_step=time_step, num_time_points=num_time_points, print_progress=False
+        )
         original_final_state = original_trajectory[:, -1, :]
         original_mse = ((original_final_state - target_state) ** 2).mean().item()
         all_original_mse_values.append(original_mse)
@@ -501,6 +518,7 @@ def test_environment_with_training_data(train_file_path, device, num_trajectorie
         # Get final state (remove padding)
         final_state = state[..., 1:-1]
         all_final_states.append(final_state)
+        method_differences.append((final_state - original_final_state).abs().max().item())
         
         # Calculate MSE between simulated final state and training target
         mse = ((final_state - target_state) ** 2).mean().item()
@@ -547,13 +565,12 @@ def test_environment_with_training_data(train_file_path, device, num_trajectorie
         log_info("   This indicates the training data targets don't match the current simulation parameters.")
     
     # Check if our implementation matches the original solver exactly
-    method_differences = [abs(step_mse - orig_mse) for step_mse, orig_mse in zip(all_mse_values, all_original_mse_values)]
     max_method_diff = max(method_differences)
     
-    if max_method_diff < 1e-10:
+    if max_method_diff < 1e-5:
         log_info("✓ EXCELLENT: Step-by-step implementation is PERFECT - matches original solver exactly!")
         log_info("   Max difference between methods across all trajectories: {:.2e}".format(max_method_diff))
-    elif max_method_diff < 1e-6:
+    elif max_method_diff < 1e-3:
         log_info("✓ GOOD: Step-by-step implementation is very accurate - closely matches original solver.")
         log_info("   Max difference between methods: {:.2e}".format(max_method_diff))
     else:
@@ -562,7 +579,7 @@ def test_environment_with_training_data(train_file_path, device, num_trajectorie
     
     log_info("="*70)
     log_info("DIAGNOSIS:")
-    if max_method_diff < 1e-10 and mean_original_mse > 1e-3:
+    if max_method_diff < 1e-5 and mean_original_mse > 1e-3:
         log_info("✓ Environment implementation is CORRECT (perfectly matches reference solver)")
         log_info("❌ Training data appears to be generated with different simulation parameters")
         log_info("   - Both solvers give identical results")
@@ -572,7 +589,7 @@ def test_environment_with_training_data(train_file_path, device, num_trajectorie
         log_info("     * Time step size") 
         log_info("     * Simulation time")
         log_info("     * Numerical scheme")
-    elif max_method_diff < 1e-10 and mean_original_mse < 1e-6:
+    elif max_method_diff < 1e-5 and mean_original_mse < 1e-6:
         log_info("✓ Environment implementation is CORRECT")
         log_info("✓ Training data is consistent with current parameters")
     else:
@@ -626,16 +643,6 @@ def main():
         log_info(f"Episode return mean: {nested_metadata.get('episode_return_mean', 'unknown')}")
         log_info(f"Version: {metadata.get('version', 'unknown')}")
         log_info(f"PyTorch version: {metadata.get('torch_version', 'unknown')}")
-        
-        # Print training arguments if available
-        training_args = nested_metadata.get('args', {})
-        if training_args:
-            log_info(f"Training spatial size: {training_args.get('spatial_size', 'unknown')}")
-            log_info(f"Training viscosity: {training_args.get('viscosity', 'unknown')}")
-            log_info(f"Training reward type: {training_args.get('reward_type', 'unknown')}")
-            log_info(f"Training num_time_points: {training_args.get('num_time_points', 'unknown')}")
-            log_info(f"Training sim_time: {training_args.get('sim_time', 'unknown')}")
-            log_info(f"Training time_step: {training_args.get('time_step', 'unknown')}")
         
         # Test the agent on the dataset
         mean_mse, all_mse_values = test_agent_on_dataset(

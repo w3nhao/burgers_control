@@ -15,7 +15,9 @@ where:
 - `ν` is the viscosity (default: 0.01)
 - `f(x,t)` represents control inputs/forcing terms
 
-The system generates training data on-the-fly and trains policies to steer PDE solutions from initial states to target states. The agents are goal-conditioned, receiving observations that include both the current state and target state, enabling flexible control towards specified goals.
+**Task.** Drive the state to a given target as fast as possible and hold it there. The policy observes the current state and the target. Each action is a forcing field held for one control step and clipped to [-10, 10] at every grid point. The reward at every step is `exp(-1000 * MSE)`, so an episode of 10 steps scores close to the number of steps spent on target. Control effort is not rewarded or penalized.
+
+Targets are the final states of simulated trajectories driven by random forcing, so every target is reachable within the episode. About 97% of them can also be held within the action bounds. For the rest, no policy can stay exactly on target.
 
 **Key Features:**
 - ✅ **Standard Gymnasium Interface**: Compatible with `gym.make()` and ecosystem tools
@@ -30,7 +32,7 @@ The system generates training data on-the-fly and trains policies to steer PDE s
 
 ```bash
 # Clone the repository
-git clone https://github.com/w3nhao/burgers-control.git
+git clone https://github.com/w3nhao/burgers_control.git
 cd burgers_control
 
 # Install in development mode
@@ -70,110 +72,46 @@ print("Available environments:", list_registered_environments())
 ```python
 from burgers_control import make_burgers_vec_env, get_environment_kwargs
 
-# Method 1: Use preset configurations (recommended for fast training)
-kwargs = get_environment_kwargs("BurgersVec-v4")  # Ultra-fast with random targets
-vec_env = make_burgers_vec_env(
-    num_envs=8192,     # Thousands of parallel environments
-    **kwargs           # Apply preset: spatial_size=128, sim_time=0.1, use_random_targets=True
-)
+# Use the benchmark preset
+kwargs = get_environment_kwargs("BurgersVec-v0")
+vec_env = make_burgers_vec_env(num_envs=8192, **kwargs)
 
-# Method 2: Use physics-accurate configuration for final evaluation
-kwargs = get_environment_kwargs("BurgersVec-v1")  # Fast but physics-accurate
-vec_env = make_burgers_vec_env(
-    num_envs=1024,     # Fewer envs due to slower resets
-    **kwargs           # Apply preset: use_random_targets=False
-)
-
-# Method 3: Create custom configuration
-vec_env = make_burgers_vec_env(
-    num_envs=8192,          # Thousands of parallel environments
-    spatial_size=128,       # Spatial resolution
-    num_time_points=10,     # Episode length
-    sim_time=1.0,          # Physical simulation time
-    use_random_targets=True, # Enable fast random targets (speedup)
-    reward_type="exp_scaled_mse"
-)
+# Or override parameters
+vec_env = make_burgers_vec_env(num_envs=1024, **{**kwargs, "spatial_size": 256})
 
 # Use with your favorite RL library
-obs, info = vec_env.reset()
+obs, info = vec_env.reset(seed=0)  # the seed determines the tasks
 obs, rewards, terminated, truncated, info = vec_env.step(actions)
 ```
 
 ### Console Scripts (Recommended)
 
 ```bash
-# Train PPO agent with ultra-fast random targets (recommended for development)
-burgers-train \
-    --env_id BurgersVec-v4 \
-    --num_envs 8192 \
-    --total_timesteps 50000000 \
-    --learning_rate 1e-5
+# Train a PPO agent (same as: python -m burgers_control.ppo)
+burgers-train --env_id BurgersVec-v0 --num_envs 8192 --total_timesteps 100000000
 
-# Train with physics-accurate targets (for final production models)
-burgers-train \
-    --env_id BurgersVec-v0 \
-    --num_envs 1024 \
-    --total_timesteps 50000000 \
-    --learning_rate 1e-5
+# Evaluate a checkpoint next to the reference controllers
+burgers-eval-env --checkpoint_path checkpoints/run_name/agent_final.pt
 
-# Evaluate trained agent
+# Evaluate on a pre-generated test dataset
 burgers-eval \
     --checkpoint_path checkpoints/run_name/agent_final.pt \
     --test_file_path /path/to/test/dataset \
     --num_trajectories 50
-
-# Test agent in environment
-burgers-eval-env \
-    --checkpoint_path checkpoints/run_name/agent_final.pt \
-    --num_episodes 5
 ```
 
 ## Available Environments
 
-| Environment ID | Spatial Size | Time Points | Sim Time | Random Targets | Description |
-|---------------|--------------|-------------|----------|----------------|-------------|
-| `BurgersVec-v0` | 128 | 10 | 1.0 | ❌ | Original settings (slower but physics-accurate) |
-| `BurgersVec-v1` | 128 | 10 | 0.1 | ❌ | Faster simulation (speedup) |
-| `BurgersVec-v3` | 128 | 10 | 1.0 | ✅ | **Random targets** (More speedup in resets) |
-| `BurgersVec-v4` | 128 | 10 | 0.1 | ✅ | **Ultra-fast** random targets + fast simulation |
-| `BurgersVec-debug` | 64 | 5 | 0.1 | ❌ | Small environment for testing |
+| Environment ID | Spatial Size | Time Points | Sim Time | Use |
+|---------------|--------------|-------------|----------|-----|
+| `BurgersVec-v0` | 128 | 10 | 1.0 | The benchmark task |
+| `BurgersVec-debug` | 64 | 5 | 0.1 | Smoke tests only |
 
-### When to Use Each Environment
-
-**Use Random Targets (V3/V4) for:**
-- RL training (Much faster environment resets)
-- Policy pretraining and development
-- Large-scale experiments with many parallel environments
-- Rapid prototyping and testing
-
-**Use Original Targets (V0/V1/V2) for:**
-- Final evaluation and validation
-- Physics-accurate research requiring realistic target distributions
-- Benchmarking against ground truth trajectories
-
-### Environment Details
-
-```python
-from burgers_control import get_environment_kwargs
-
-# Check environment parameters
-params = get_environment_kwargs("BurgersVec-v0")
-print(params)
-# {'spatial_size': 128, 'num_time_points': 10, 'viscosity': 0.01, 
-#  'sim_time': 1.0, 'time_step': 1e-4, 'reward_type': 'exp_scaled_mse', 
-#  'use_random_targets': False, ...}
-
-# Random targets environment (much faster)
-params_v4 = get_environment_kwargs("BurgersVec-v4") 
-print(params_v4)
-# {'spatial_size': 128, 'num_time_points': 10, 'viscosity': 0.01,
-#  'sim_time': 0.1, 'time_step': 1e-4, 'reward_type': 'exp_scaled_mse',
-#  'use_random_targets': True, ...}  # Key difference!
-```
+Do not report results on `BurgersVec-debug`. With such a short simulation time many targets are reached without any control.
 
 **Key Parameters:**
-- `use_random_targets`: When `True`, generates random target states directly instead of running expensive trajectory simulations
-- `sim_time`: Physical simulation time - shorter times mean faster step computations
+- `sim_time`: Physical simulation time. Shortening it changes the task, because less forcing is applied and targets stay closer to the initial state
+- `time_step`: Upper bound on the solver substep. The substep used divides each control step exactly
 - `spatial_size`: Higher values = more detailed spatial resolution but slower computation
 - `reward_type`: `"exp_scaled_mse"` (default), `"vanilla"`, or `"inverse_mse"`
 
@@ -194,7 +132,6 @@ add_environment_spec(
     num_time_points=20,      # Longer episodes  
     viscosity=0.005,         # Lower viscosity (more turbulent)
     sim_time=0.5,           # Custom simulation time
-    use_random_targets=True, # Enable fast random targets for training
     reward_type="vanilla",   # Different reward function
     mse_scaling_factor=2e3
 )
@@ -225,7 +162,6 @@ register(
         "reward_type": "inverse_mse",
         # ... other parameters
     },
-    max_episode_steps=15,  # Should match num_time_points
 )
 ```
 
@@ -254,34 +190,13 @@ register(
 ### 1. Basic PPO Training
 
 ```bash
-# Ultra-fast training with V4 environment (recommended for development and most use cases)
-burgers-train \
-    --env_id BurgersVec-v4 \
-    --num_envs 8192 \
-    --total_timesteps 10000000 \
-    --learning_rate 1e-5 \
-    --save_every 100
-
-# Fast training with V1 environment (physics-accurate but slower)
-burgers-train \
-    --env_id BurgersVec-v1 \
-    --num_envs 4096 \
-    --total_timesteps 10000000 \
-    --learning_rate 1e-5 \
-    --save_every 100
-
-# Production training with V0 environment (full complexity but slowest)  
 burgers-train \
     --env_id BurgersVec-v0 \
-    --num_envs 1024 \
-    --total_timesteps 50000000 \
-    --learning_rate 1e-5
+    --num_envs 8192 \
+    --total_timesteps 100000000 \
+    --learning_rate 1e-5 \
+    --save_every 100
 ```
-
-**Recommended Training Strategy:**
-1. **Development**: Use `BurgersVec-v4` for rapid prototyping (faster resets)
-2. **Validation**: Test on `BurgersVec-v1` for physics accuracy
-3. **Final Training**: Optionally fine-tune on `BurgersVec-v0` for maximum realism
 
 ### 2. Training with Policy Pretraining
 
@@ -305,7 +220,7 @@ burgers-pretrain \
 Then use pretrained policy to initialize PPO:
 ```bash
 burgers-train \
-    --env_id BurgersVec-v1 \
+    --env_id BurgersVec-v0 \
     --pretrained_policy_path pretrained_models/policy_pretrain_best.pt \
     --policy_learning_rate_multiplier 0.1 \
     --total_timesteps 50000000
@@ -315,7 +230,7 @@ burgers-train \
 
 ```bash
 burgers-train \
-    --env_id BurgersVec-v1 \
+    --env_id BurgersVec-v0 \
     --num_envs 8192 \
     --learning_rate 3e-5 \
     --ent_coef 1e-4 \
@@ -360,15 +275,27 @@ burgers-eval \
     --num_trajectories 50
 ```
 
-### Interactive Testing
+### Task Evaluation
 
 ```bash
-# Test agent in live environment
 burgers-eval-env \
     --checkpoint_path checkpoints/run_name/agent_final.pt \
-    --num_episodes 10 \
-    --device auto
+    --num_episodes 512 \
+    --seed 0
 ```
+
+All policies run on the same seeded tasks. The output reports how early the state first reaches the target (MSE below 1e-3), how well it stays there, the final error, the return, and the control effort. Without `--checkpoint_path` only the reference controllers run.
+
+Results on 512 tasks with `--seed 20261225`. The PPO agent is one training run of 100M steps.
+
+| Policy | Return | First step on target (median) | On target at the end | Final MSE (median) | Mean squared action |
+|---|---|---|---|---|---|
+| Analytic controller | 7.87 | 3 | 97.9% | 4.5e-11 | 5.2 |
+| PPO, mean action | 6.68 | 4 | 98.4% | 3.4e-5 | 2.1 |
+| PPO, sampled action | 3.76 | 4 | 87.7% | 6.1e-4 | 3.0 |
+| Zero action | 0.02 | 10 | 1.2% | 1.0e-1 | 0 |
+
+The analytic controller (`baselines.py`) knows the equation. It applies the forcing that holds the target and adds proportional feedback. The training log reports returns of sampled actions, which are well below what the mean action achieves.
 
 ## Data Generation (Optional)
 
@@ -413,55 +340,19 @@ python -m burgers_control.burgers \
 ```python
 from burgers_control import make_burgers_vec_env, get_environment_kwargs
 
-# Method 1: Start with a fast preset and modify
-kwargs = get_environment_kwargs("BurgersVec-v4")  # Get ultra-fast preset
+# Start from the benchmark preset and modify it
+kwargs = get_environment_kwargs("BurgersVec-v0")
 kwargs.update({
     "spatial_size": 256,      # Higher resolution
     "num_time_points": 20,    # Longer episodes
-    "viscosity": 0.005,       # Lower viscosity (more turbulent)
+    "viscosity": 0.005,       # Lower viscosity
 })
 custom_env = make_burgers_vec_env(num_envs=1024, **kwargs)
 
-# Method 2: Create entirely custom environment with random targets (fast)
-fast_custom_env = make_burgers_vec_env(
-    num_envs=8192,              # Many parallel environments
-    spatial_size=256,           # Higher resolution
-    num_time_points=20,         # Longer episodes
-    viscosity=0.005,            # Lower viscosity (more turbulent)
-    sim_time=2.0,              # Longer physical time
-    use_random_targets=True,    # Enable fast random targets (speedup)
-    reward_type="inverse_mse",  # Different reward function
-    mse_scaling_factor=2e3
-)
-
-# Method 3: Create physics-accurate environment (slower but realistic)
-accurate_custom_env = make_burgers_vec_env(
-    num_envs=512,               # Fewer environments due to slower resets
-    spatial_size=256,           # Higher resolution
-    num_time_points=20,         # Longer episodes
-    viscosity=0.005,            # Lower viscosity (more turbulent)
-    sim_time=2.0,              # Longer physical time
-    use_random_targets=False,   # Physics-accurate targets (slow but realistic)
-    reward_type="inverse_mse",  # Different reward function
-    mse_scaling_factor=2e3
-)
-
-# Method 4: Register and reuse custom configuration
+# Or register the configuration and reuse it by name
 from burgers_control import add_environment_spec
-add_environment_spec(
-    "BurgersVec-mytask",
-    spatial_size=256,
-    num_time_points=20,
-    viscosity=0.005,
-    sim_time=2.0,
-    use_random_targets=True,    # Fast for training
-    reward_type="inverse_mse"
-)
-
-# Now reuse this configuration anywhere
-mytask_kwargs = get_environment_kwargs("BurgersVec-mytask")
-env1 = make_burgers_vec_env(num_envs=64, **mytask_kwargs)    # Small for testing
-env2 = make_burgers_vec_env(num_envs=8192, **mytask_kwargs)  # Large for training
+add_environment_spec("BurgersVec-mytask", **kwargs)
+env = make_burgers_vec_env(num_envs=64, **get_environment_kwargs("BurgersVec-mytask"))
 ```
 
 ### Load and Test Agents
@@ -491,13 +382,13 @@ with torch.no_grad():
 import gymnasium as gym
 from stable_baselines3 import PPO
 
-env = gym.make("BurgersVec-v1")
+env = gym.make("BurgersVec-v0")
 model = PPO("MlpPolicy", env, verbose=1)
 model.learn(total_timesteps=1000000)
 
 # Use with CleanRL patterns
-from burgers_control import make_burgers_vec_env
-vec_env = make_burgers_vec_env(num_envs=64)  # Standard CleanRL setup
+from burgers_control import get_environment_kwargs, make_burgers_vec_env
+vec_env = make_burgers_vec_env(num_envs=64, **get_environment_kwargs("BurgersVec-v0"))
 ```
 
 ## Package Structure
@@ -505,10 +396,13 @@ vec_env = make_burgers_vec_env(num_envs=64)  # Standard CleanRL setup
 ```
 burgers_control/
 ├── __init__.py                 # Package initialization with Gymnasium registration
-├── burgers.py                  # PDE simulation and dataset generation
+├── burgers/                    # PDE simulation and dataset generation
+│   └── time_plan.py           # Substep plan shared by all simulators
 ├── burgers_onthefly_env.py     # Vectorized environment (core implementation)
 ├── register.py                 # Gymnasium environment registration + legacy compatibility
+├── baselines.py                # Reference controllers
 ├── ppo.py                      # PPO training script
+├── train.py                    # Console entry point for ppo.py
 ├── pretrain_policy.py          # Policy pretraining with supervised learning
 ├── eval_on_testset.py          # Test dataset evaluation
 ├── eval_on_env.py              # Environment evaluation
@@ -524,7 +418,7 @@ burgers_control/
 
 ## Monitoring and Logging
 
-Training automatically integrates with Weights & Biases:
+Training logs to Weights & Biases. Set `WANDB_MODE=offline` or `WANDB_MODE=disabled` to train without an account:
 
 ```bash
 # Set up W&B (optional)
@@ -533,7 +427,8 @@ export WANDB_ENTITY=your_entity
 ```
 
 Logged metrics include:
-- Episode returns and lengths
+- Episode return of the sampled policy, averaged over the latest batch
+- Action standard deviation and fraction of clipped action coordinates
 - Learning rates (policy & critic)
 - Policy and value losses
 - KL divergence and entropy
@@ -559,6 +454,9 @@ WANDB_ENTITY=your_entity
 ### Quick Verification
 
 ```bash
+# Run the tests
+python -m pytest tests
+
 # Test package installation
 python -c "import burgers_control; print('✓ Package installed')"
 
@@ -575,7 +473,7 @@ burgers-eval \
 ### Common Issues
 
 1. **Import errors**: Ensure installed with `pip install -e .`
-2. **Slow training**: Use `BurgersVec-v4` for faster simulation or enable compilation with `--compile`
+2. **Slow training**: Enable compilation with `--compile`
 3. **Memory issues**: Reduce `num_envs` or use smaller environments (`BurgersVec-debug`)
 4. **Environment not found**: Check `burgers_control.list_registered_environments()`
 

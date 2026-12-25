@@ -8,6 +8,8 @@ from tqdm import tqdm, trange
 from functools import partial
 import os
 from datasets import Dataset, load_from_disk
+
+from burgers_control.burgers.time_plan import time_plan
 import argparse
 import random
 import logging
@@ -65,8 +67,8 @@ def get_squence_data(file_path):
         dataset.set_format("torch")
         
         # Extract data from the dataset
-        u_data = dataset['trajectories'][:40000]  # Limit to 40k as before
-        f_data = dataset['actions'][:40000]
+        u_data = dataset[:40000]['trajectories']  # Limit to 40k as before
+        f_data = dataset[:40000]['actions']
         
     except Exception as e:
         print(f"Warning: Could not load dataset from {file_path}. Error: {e}")
@@ -114,8 +116,8 @@ def get_training_data_with_metadata(file_path):
         dataset.set_format("torch")
         
         # Extract data from the dataset
-        u_data = dataset['trajectories'][:40000]  # Limit to 40k as before
-        f_data = dataset['actions'][:40000]
+        u_data = dataset[:40000]['trajectories']  # Limit to 40k as before
+        f_data = dataset[:40000]['actions']
         
         # Extract metadata from the first sample (all samples should have the same metadata)
         metadata = {}
@@ -179,7 +181,7 @@ def get_test_data(file_path):
         dataset.set_format("torch")
         
         # Extract data from the dataset
-        u_test = dataset['trajectories']
+        u_test = dataset[:]['trajectories']
         
     except Exception as e:
         print(f"Warning: Could not load dataset from {file_path}. Error: {e}")
@@ -219,7 +221,7 @@ def get_test_data_with_metadata(file_path):
         dataset.set_format("torch")
         
         # Extract data from the dataset
-        u_test = dataset['trajectories']
+        u_test = dataset[:]['trajectories']
         
         # Extract metadata from the first sample (all samples should have the same metadata)
         metadata = {}
@@ -363,21 +365,9 @@ def simulate_burgers_equation(initial_conditions, forcing_terms, viscosity, sim_
     domain_max = 1.0
     spatial_step = (domain_max - domain_min) / (spatial_size + 1)
 
-    # Number of steps to final time
-    total_steps_raw = math.ceil(sim_time / time_step)
-
-    # Calculate record interval using integer division to ensure exact alignment
-    record_interval = total_steps_raw // num_time_steps
-
-    # Adjust total steps to be exactly divisible by num_time_steps
-    # This ensures each forcing term is applied for exactly the same duration
+    # Every forcing term is held for the same number of substeps, ending exactly at sim_time
+    record_interval, time_step = time_plan(sim_time, time_step, num_time_steps)
     total_steps = record_interval * num_time_steps
-
-    # Log the adjustment if there's a discrepancy
-    if total_steps != total_steps_raw:
-        actual_sim_time = total_steps * time_step
-        log_info(f"Adjusted simulation: requested {total_steps_raw} steps ({sim_time:.6f}s), "
-                 f"using {total_steps} steps ({actual_sim_time:.6f}s) for exact temporal alignment")
 
     state = initial_conditions.reshape(num_samples, spatial_size)
     state = F.pad(state, (1, 1))  # Add boundary padding
@@ -584,9 +574,8 @@ def make_initial_conditions_and_varying_forcing_terms(num_initial_conditions, nu
     
     forcing_terms = forcing_terms.to(torch.float32)
 
-    # Apply scaling factor if needed
-    if scaling_factor != 1.0:
-        forcing_terms = (forcing_terms * scaling_factor).clamp(-10.0, 10.0)
+    # Keep the generating forcing inside the action bounds, so every target is reachable
+    forcing_terms = (forcing_terms * scaling_factor).clamp(-10.0, 10.0)
     
     return torch.tensor(initial_conditions, dtype=torch.float32), forcing_terms
 
@@ -1074,8 +1063,7 @@ def test_one_time_point_simulation(seed=42):
     step_by_step_results = [initial_conditions.clone()]
     
     # Number of simulation steps per recorded time point
-    total_steps = math.ceil(sim_time / time_step)
-    record_interval = math.floor(total_steps / num_time_points)
+    record_interval, time_step = time_plan(sim_time, time_step, num_time_points)
     
     # Main simulation loop
     for time_idx in range(num_time_points):
@@ -1141,12 +1129,10 @@ def test_temporal_discretization_fix(seed=42):
         )
         
         # Calculate expected parameters
-        total_steps_raw = math.ceil(sim_time / time_step)
-        record_interval = total_steps_raw // num_time_points
+        record_interval, substep = time_plan(sim_time, time_step, num_time_points)
         total_steps_adjusted = record_interval * num_time_points
-        actual_sim_time = total_steps_adjusted * time_step
+        actual_sim_time = total_steps_adjusted * substep
         
-        log_info(f"  Raw total steps: {total_steps_raw}")
         log_info(f"  Record interval: {record_interval}")
         log_info(f"  Adjusted total steps: {total_steps_adjusted}")
         log_info(f"  Actual sim time: {actual_sim_time:.6f}s")
@@ -1178,12 +1164,11 @@ def test_temporal_discretization_fix(seed=42):
     time_step = 1.1e-4  # This would have caused the original bug
     num_time_points = 10
     
-    total_steps_raw = math.ceil(sim_time / time_step)  # 9091
-    record_interval = total_steps_raw // num_time_points  # 909
-    total_steps_adjusted = record_interval * num_time_points  # 9090
+    record_interval, _ = time_plan(sim_time, time_step, num_time_points)
+    total_steps_adjusted = record_interval * num_time_points
     
     log_info(f"Manual test parameters:")
-    log_info(f"  Raw steps: {total_steps_raw}, Adjusted steps: {total_steps_adjusted}")
+    log_info(f"  Total steps: {total_steps_adjusted}")
     log_info(f"  Record interval: {record_interval}")
     
     # Simulate the forcing index updates

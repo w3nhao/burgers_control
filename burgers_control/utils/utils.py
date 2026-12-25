@@ -15,15 +15,13 @@ def load_environment_variables():
     # Load environment variables from .env file if it exists
     load_dotenv()
     
-    # Check if required WANDB environment variables are set
-    wandb_api_key = os.getenv('WANDB_API_KEY')
-    if not wandb_api_key:
-        raise ValueError("WANDB_API_KEY is not set. Please create a .env file based on .env-example")
-    
-    wandb_base_url = os.getenv('WANDB_BASE_URL')
-    if not wandb_base_url:
-        print("Warning: WANDB_BASE_URL is not set. Using default URL.")
-        raise ValueError("WANDB_BASE_URL is not set. Please create a .env file based on .env-example")
+    if os.getenv('WANDB_MODE') in ('offline', 'disabled'):
+        return
+    if not os.getenv('WANDB_API_KEY'):
+        raise ValueError(
+            "WANDB_API_KEY is not set. Create a .env file based on .env-example, "
+            "or set WANDB_MODE=offline (or disabled) to train without it."
+        )
 
 # ===============================
 # General-purpose logging utilities

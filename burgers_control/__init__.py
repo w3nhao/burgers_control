@@ -32,7 +32,7 @@ from .utils import *
 
 # Main exports for convenient access
 from .burgers_onthefly_env import make_burgers_vec_env, make_burgers_env, BurgersOnTheFlyVecEnv
-from .register import list_registered_environments, get_environment_kwargs, add_environment_spec
+from .register import list_registered_environments, get_environment_kwargs, get_checkpoint_env_kwargs, add_environment_spec
 
 __all__ = [
     # Environment classes
@@ -45,6 +45,7 @@ __all__ = [
     # Gymnasium integration (recommended)
     "list_registered_environments",
     "get_environment_kwargs",
+    "get_checkpoint_env_kwargs",
     "add_environment_spec",
     
     # Other evaluation functions

@@ -109,11 +109,7 @@ def main():
                 mean_mse, all_mse_values = test_environment_with_training_data(
                     train_file_path=train_file,
                     device=device,
-                    num_trajectories=5,  # Test with 5 trajectories
-                    num_time_points=10,
-                    viscosity=0.01,
-                    sim_time=1.0,
-                    time_step=1e-4
+                    num_trajectories=5  # Test with 5 trajectories
                 )
                 
                 log_info(f"Environment check result: Mean MSE = {mean_mse:.10f}")

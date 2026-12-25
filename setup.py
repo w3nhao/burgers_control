@@ -30,7 +30,8 @@ setup(
     install_requires=requirements,
     entry_points={
         "console_scripts": [
-            "burgers-train=burgers_control.pretrain_policy:main",
+            "burgers-train=burgers_control.train:main",
+            "burgers-pretrain=burgers_control.pretrain_policy:main",
             "burgers-eval=burgers_control.eval_on_testset:main",
             "burgers-eval-env=burgers_control.eval_on_env:main",
         ],

@@ -35,7 +35,6 @@ Adding New Environment Specifications:
             "reward_type": "vanilla",   # Custom reward function
             # ... other parameters
         },
-        max_episode_steps=15,  # Should match num_time_points
     )
 """
 
@@ -57,11 +56,11 @@ def register_burgers_environments():
     To add new environment specifications:
     1. Add a new register() call with your custom parameters
     2. Use a unique ID following the pattern "BurgersVec-<name>"
-    3. Set max_episode_steps to match num_time_points
-    4. All kwargs will be passed to make_burgers_env()
+    3. All kwargs will be passed to make_burgers_env()
     """
     
-    # Register BurgersVec-v0 
+    # The benchmark task: drive the state to the target as fast as possible and hold it there.
+    # Episodes end after num_time_points steps inside the env, so no TimeLimit is needed.
     register(
         id="BurgersVec-v0",
         entry_point=make_burgers_env,
@@ -74,48 +73,10 @@ def register_burgers_environments():
             "forcing_terms_scaling_factor": 1.0,
             "reward_type": "exp_scaled_mse",
             "mse_scaling_factor": 1e3,
-            "use_random_targets": False,
         },
-        max_episode_steps=10,  # num_time_points
     )
     
-    # Register BurgersVec-Tune (Converge Faseter)
-    register(
-        id="BurgersVec-V1",
-        entry_point=make_burgers_env,
-        kwargs={
-            "spatial_size": 128,
-            "num_time_points": 10,
-            "viscosity": 0.01,
-            "sim_time": 1.0,
-            "time_step": 1e-4,
-            "forcing_terms_scaling_factor": 1.0,
-            "reward_type": "exp_scaled_mse",
-            "mse_scaling_factor": 5e2,
-            "use_random_targets": False,
-        },
-        max_episode_steps=10,  # num_time_points
-    )
-    
-    # Register BurgersVec-v1 (faster simulation)
-    register(
-        id="BurgersVec-v2",
-        entry_point=make_burgers_env,
-        kwargs={
-            "spatial_size": 128,
-            "num_time_points": 10,
-            "viscosity": 0.01,
-            "sim_time": 0.1,  
-            "time_step": 1e-4,
-            "forcing_terms_scaling_factor": 1.0,
-            "reward_type": "exp_scaled_mse",
-            "mse_scaling_factor": 1e3,
-            "use_random_targets": False,
-        },
-        max_episode_steps=10,  # num_time_points
-    )
-    
-    # Register BurgersVec-debug (small environment for testing)
+    # Smoke tests only: with sim_time=0.1 many targets are reached without any control.
     register(
         id="BurgersVec-debug",
         entry_point=make_burgers_env,
@@ -128,9 +89,7 @@ def register_burgers_environments():
             "forcing_terms_scaling_factor": 1.0,
             "reward_type": "exp_scaled_mse",
             "mse_scaling_factor": 1e3,
-            "use_random_targets": False,
         },
-        max_episode_steps=5,  # num_time_points
     )
 
 def list_registered_environments():
@@ -144,7 +103,7 @@ def list_registered_environments():
         >>> from burgers_control import list_registered_environments
         >>> envs = list_registered_environments()
         >>> print(envs)
-        ['BurgersVec-debug', 'BurgersVec-v0', 'BurgersVec-v1']
+        ['BurgersVec-debug', 'BurgersVec-v0']
     """
     all_envs = gym.envs.registry.keys()
     burgers_envs = [env_id for env_id in all_envs if env_id.startswith("BurgersVec")]
@@ -169,7 +128,7 @@ def get_environment_kwargs(env_id: str):
         
     Example:
         >>> from burgers_control import get_environment_kwargs, make_burgers_vec_env
-        >>> kwargs = get_environment_kwargs("BurgersVec-v1")
+        >>> kwargs = get_environment_kwargs("BurgersVec-v0")
         >>> vec_env = make_burgers_vec_env(num_envs=8192, **kwargs)
         >>> print(f"Created environment with spatial_size={kwargs['spatial_size']}")
     """
@@ -179,6 +138,26 @@ def get_environment_kwargs(env_id: str):
     
     spec = gym.envs.registry[env_id]
     return spec.kwargs.copy() if spec.kwargs else {}
+
+
+def get_checkpoint_env_kwargs(metadata: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Get the environment parameters an agent was trained with.
+    
+    Args:
+        metadata: The metadata returned by load_saved_agent()
+        
+    Returns:
+        dict: The kwargs stored in the checkpoint. Checkpoints written before they were
+        stored fall back to the registered kwargs of their training env_id.
+    """
+    saved = metadata.get("metadata", {})
+    if saved.get("env_kwargs"):
+        return dict(saved["env_kwargs"])
+    env_id = saved.get("args", {}).get("env_id")
+    if env_id is None:
+        raise ValueError("Checkpoint records neither env_kwargs nor env_id")
+    return get_environment_kwargs(env_id)
 
 
 def add_environment_spec(env_id: str, **kwargs):
@@ -205,14 +184,10 @@ def add_environment_spec(env_id: str, **kwargs):
         >>> import gymnasium as gym
         >>> env = gym.make("BurgersVec-highres")
     """
-    # Extract max_episode_steps from num_time_points if available
-    max_episode_steps = kwargs.get('num_time_points', 10)
-    
     register(
         id=env_id,
         entry_point=make_burgers_env,
         kwargs=kwargs,
-        max_episode_steps=max_episode_steps,
     )
 
 

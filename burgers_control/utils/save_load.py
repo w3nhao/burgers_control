@@ -273,6 +273,10 @@ def save_load(
                 # Apply any overrides
                 kwargs.update(override_kwargs)
                 
+                # The training device may not exist on this machine
+                if device is not None and 'device' in kwargs:
+                    kwargs['device'] = device
+                
                 logger.info(f"Initializing {cls.__name__} with saved configuration")
                 model = cls(*args, **kwargs)
                 

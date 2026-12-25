@@ -13,4 +13,7 @@ torchrl
 tensordict
 tyro
 python-dotenv
-datasets
+datasets<4
+pyarrow<21
+scipy
+packaging
